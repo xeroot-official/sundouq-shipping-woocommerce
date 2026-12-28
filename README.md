@@ -9,6 +9,10 @@ It replaces the old `sundouq-integration` plugin, which posts to an endpoint Sun
 - Writes the HTTP status and the full answer of every call to the order notes, with the token, password and API key removed.
 - Cancels the shipment at Sundouq when the order is cancelled or refunded.
 - Receives status updates and the tracking number by webhook, and shows the shipment line to the customer in **My Account → Orders**.
+- Emails the customer the status and the tracking number as the shipment moves.
+- A public tracking page (`[sundouq_tracking]`): order number plus tracking code, no login, status and dates only.
+- A **WooCommerce → Sundouq shipments** screen listing every order sent, its status, its failures and Send / Retry / Cancel buttons.
+- One automatic retry after a failed send, scheduled once and never repeated.
 - Dry-run mode: write the exact payload to the order note and send nothing.
 
 Requires WordPress 6.0+, PHP 7.4+ and WooCommerce.
@@ -55,6 +59,8 @@ Every call needs `X-Api-Key`, `X-Client-Id` and `Authorization: Bearer <token>`.
 | **Send automatically when an order moves to Processing** | Sends the order by itself. | On. |
 | **Dry run** | Writes the payload to the order note and sends nothing. | Off in normal use; on while testing a new shop. |
 | **Also write to the WooCommerce log** | Copies every note line to **WooCommerce → Status → Logs**, source `sundouq-api`. | On while setting up, off later if the log gets noisy. |
+| **Shipment email** | Emails the customer the status and the tracking number on every status change, once per step. | On. The text follows the site language; WhatsApp is not part of this plugin. |
+| **Retry a failed send** | Minutes to wait before the single automatic retry of a failed send. | `15`. `0` turns the retry off. |
 
 Cancelled always follows Sundouq: when they report a cancellation, the WooCommerce order is set to `cancelled` whatever the two mapping fields say.
 
@@ -145,6 +151,38 @@ Their request carries your `X-Api-Key` and `X-Client-Id`. Anything that does not
 
 Each event writes an order note and updates the shipment line on the customer's order page: the status and its date, the tracking number linked to the carrier page, the shipping label when there is one, and the courier's own tracking page.
 
+## Customer messages
+
+With **Shipment email** on (the default), every status change sends the customer one email with the new status, its date and the tracking number. It goes through WooCommerce's mailer, so the store's own SMTP settings apply, and the order remembers which step was already emailed so a step is never sent twice. The text follows the site language: Arabic on an Arabic site, English otherwise. Both the subject and the body pass through `sundouq_api_email_subject` and `sundouq_api_email_body` if you need your own wording.
+
+WhatsApp is not sent by this plugin. It needs a separate provider with an approved message template, so treat that as a separate project.
+
+## Public tracking page
+
+Put the shortcode `[sundouq_tracking]` on any page:
+
+```
+[sundouq_tracking]
+```
+
+The customer types the order number and the tracking code and sees the status, the last update date and the tracking number. No name, no address, no products, and no login. Attempts are throttled per IP address (20 in ten minutes), and a wrong pair gets the same generic answer as an unknown order.
+
+## Shipments screen
+
+**WooCommerce → Sundouq shipments** lists every order sent to Sundouq, newest first, with the shop status, the reference, the status Sundouq last reported, the tracking number and the last error. Under it, a **Failures** table lists the orders whose last send failed, with the reason Sundouq gave. Shop managers only; no customer can reach it.
+
+The buttons do the same as the order screen actions:
+
+| Button | Shown when | What it does |
+| --- | --- | --- |
+| **Send** | The order was never sent | Posts the order to Sundouq |
+| **Retry** | The order has a recorded failure | Clears the failure, resets the retry counter and posts the order again |
+| **Cancel** | The order was sent and is not cancelled | Cancels the shipment at Sundouq |
+
+## One automatic retry
+
+When a send fails, the plugin records the reason and schedules a single retry after the number of minutes in the settings (15 by default; 0 turns it off). It is one scheduled event, not a loop: the counter allows exactly one retry. An order that the read-back found at Sundouq is marked as sent, so its scheduled retry does nothing. The retry writes its own order note, and a failure after the retry stays visible on the shipments screen until someone acts on it.
+
 ## Cancelling
 
 **Cancel on Sundouq** calls `POST /api/Order/Cancel/{ReferenceId}` with the usual headers and no body. Sundouq answers 409 when the shipment is already with the courier, and the note quotes their message.
@@ -196,6 +234,8 @@ Address line 2 is parsed for `Building 55 / Apt 3`, `55/3` and the Arabic equiva
 | `sundouq_api_reference_id` | The `ReferenceId` sent for an order (default: the order ID) |
 | `sundouq_api_product_sku` | The SKU sent for a line item |
 | `sundouq_api_order_payload` | The final payload array before it is posted |
+| `sundouq_api_email_subject` | The subject of the shipment email |
+| `sundouq_api_email_body` | The HTML body of the shipment email |
 
 ## Credentials in wp-config.php (optional)
 
@@ -212,6 +252,12 @@ define( 'SUNDOUQ_API_BASE_URL', 'https://fulfillmentapi.sundouq.group' );
 A value defined there wins over the one saved on the settings page.
 
 ## Changelog
+
+**1.3.0**
+- Customer email with the status and the tracking number on every status change, through WooCommerce's mailer.
+- Public tracking page: shortcode `[sundouq_tracking]`, order number plus tracking code, status and dates only, throttled per IP.
+- **WooCommerce → Sundouq shipments** screen: every order sent, its status, failures with their reason, and Send / Retry / Cancel buttons. Shop managers only.
+- One automatic retry after a failed send, scheduled as a single event, capped at one, never for an order that already exists at Sundouq.
 
 **1.2.1**
 - Case-insensitive parsing of Sundouq's answers. The order endpoints answer PascalCase (`Data`, `IsSuccess`) while `/api/Auth` answers camelCase, so the read-back and the manual status check were reading nothing from a read.
