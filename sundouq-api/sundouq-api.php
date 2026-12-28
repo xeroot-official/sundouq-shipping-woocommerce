@@ -3,7 +3,7 @@
  * Plugin Name:       Sundouq Shipping (API v2)
  * Plugin URI:        https://github.com/xeroot-official/sundouq-shipping-woocommerce
  * Description:       Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order. Replaces the legacy sundouq-integration plugin.
- * Version:           1.2.2
+ * Version:           1.3.0
  * Author:            Xeroot
  * Author URI:        https://xeroot.net
  * Text Domain:       sundouq-api
@@ -20,7 +20,7 @@ if ( ! class_exists( 'Sundouq_API' ) ) :
 
 final class Sundouq_API {
 
-	const VERSION       = '1.2.2';
+	const VERSION       = '1.3.0';
 	const OPTION        = 'sundouq_api_settings';
 	const CITIES_OPTION = 'sundouq_api_cities';
 	const TOKEN_INFO    = 'sundouq_api_token_info';
@@ -37,6 +37,10 @@ final class Sundouq_API {
 	const META_COURIER_URL  = '_sundouq_courier_url';
 	const META_WAYBILL      = '_sundouq_waybill_url';
 	const LEGACY_TRANSIENT = 'sundouq_api_deactivated';
+	const META_ERROR       = '_sundouq_last_error';
+	const META_RETRY       = '_sundouq_retry_count';
+	const META_NOTIFIED    = '_sundouq_notified_status';
+	const CRON_RETRY       = 'sundouq_api_retry_send';
 
 	private static $instance = null;
 
@@ -66,6 +70,11 @@ final class Sundouq_API {
 		add_action( 'rest_api_init', array( $this, 'register_webhook' ) );
 		add_action( 'woocommerce_order_details_after_order_table', array( $this, 'render_tracking_line' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), array( $this, 'action_links' ) );
+		add_action( self::CRON_RETRY, array( $this, 'run_retry' ), 10, 1 );
+		add_action( 'admin_post_sundouq_api_admin_send', array( $this, 'handle_admin_send' ) );
+		add_action( 'admin_post_sundouq_api_admin_retry', array( $this, 'handle_admin_retry' ) );
+		add_action( 'admin_post_sundouq_api_admin_cancel', array( $this, 'handle_admin_cancel' ) );
+		add_shortcode( 'sundouq_tracking', array( $this, 'tracking_page' ) );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -223,6 +232,8 @@ final class Sundouq_API {
 			'update_status'      => 'yes',
 			'map_delivering'     => '',
 			'map_delivered'      => 'completed',
+			'notify_customer'    => 'yes',
+			'retry_delay'        => 15,
 		);
 	}
 
@@ -297,6 +308,9 @@ final class Sundouq_API {
 		$out['update_status']      = empty( $input['update_status'] ) ? 'no' : 'yes';
 		$out['map_delivering']     = isset( $input['map_delivering'] ) ? sanitize_title( $input['map_delivering'] ) : '';
 		$out['map_delivered']      = isset( $input['map_delivered'] ) ? sanitize_title( $input['map_delivered'] ) : 'completed';
+		$out['notify_customer']    = empty( $input['notify_customer'] ) ? 'no' : 'yes';
+		$delay                     = isset( $input['retry_delay'] ) ? absint( $input['retry_delay'] ) : 15;
+		$out['retry_delay']        = ( $delay >= 0 && $delay <= 1440 ) ? $delay : 15;
 
 		$changed = ( $out['username'] !== $current['username'] )
 			|| ( $out['password'] !== $current['password'] )
@@ -866,6 +880,7 @@ final class Sundouq_API {
 
 		if ( $ok ) {
 			$order->update_meta_data( self::META_SENT, $reference );
+			$order->delete_meta_data( self::META_ERROR );
 			$event = $this->parse_status_event( $this->payload_of( $data ) );
 			if ( ! empty( $event ) ) {
 				$this->apply_status( $order, $event, 'create' );
@@ -882,6 +897,7 @@ final class Sundouq_API {
 		$read_payload = is_wp_error( $read ) ? array() : $this->payload_of( $read['data'] );
 		if ( ! is_wp_error( $read ) && 200 === (int) $read['status'] && ! empty( $read_payload ) ) {
 			$order->update_meta_data( self::META_SENT, $reference );
+			$order->delete_meta_data( self::META_ERROR );
 			$this->apply_status( $order, $this->parse_status_event( $read_payload ), 'read-back' );
 			$order->add_order_note(
 				sprintf(
@@ -896,6 +912,7 @@ final class Sundouq_API {
 
 		$their_message = $this->api_message( $body );
 		$this->note( $order, 'Order was NOT accepted. ' . $summary, 'error' );
+		$this->record_failure( $order, $status, $body );
 
 		if ( 409 === $status ) {
 			$this->note( $order, sprintf( 'Sundouq says reference %s was already used%s. Change the ReferenceId filter or read the existing order before sending again.', $reference, '' !== $their_message ? ' ("' . $their_message . '")' : '' ), 'error' );
@@ -920,6 +937,423 @@ final class Sundouq_API {
 		}
 		$level = ( 'error' === $type ) ? 'error' : 'info';
 		wc_get_logger()->log( $level, $this->redact( $message ), array( 'source' => 'sundouq-api' ) );
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Customer messages
+	 * ------------------------------------------------------------------ */
+
+	/** English or Arabic, following the site language. */
+	private function t( $en, $ar ) {
+		return ( 0 === strpos( (string) get_locale(), 'ar' ) ) ? $ar : $en;
+	}
+
+	/**
+	 * Email the customer the new step and the tracking number, once per step.
+	 */
+	private function notify_customer( $order, $number, $tracking ) {
+		$settings = $this->settings();
+		if ( 'yes' !== $settings['notify_customer'] || $number <= 0 ) {
+			return;
+		}
+		$email = (string) $order->get_billing_email();
+		if ( ! is_email( $email ) ) {
+			return;
+		}
+		if ( (string) $number === (string) $order->get_meta( self::META_NOTIFIED ) ) {
+			return;
+		}
+
+		$label   = $this->status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) );
+		$subject = sprintf(
+			$this->t( 'Your order %1$s: %2$s', 'أوردرك %1$s: %2$s' ),
+			$order->get_order_number(),
+			$label
+		);
+
+		$body  = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.8;color:#222222">';
+		$body .= '<h2 style="font-size:18px;margin:0 0 12px">' . esc_html( $subject ) . '</h2>';
+		$body .= '<p>' . esc_html( $this->t( 'Order number', 'رقم الأوردر' ) ) . ': <strong>' . esc_html( $order->get_order_number() ) . '</strong></p>';
+		$body .= '<p>' . esc_html( $this->t( 'Status', 'الحالة' ) ) . ': <strong>' . esc_html( $label ) . '</strong>';
+		$when  = (int) $order->get_meta( self::META_STATUS_TIME );
+		if ( $when ) {
+			$body .= ' (' . esc_html( wp_date( 'j M Y H:i', $when ) ) . ')';
+		}
+		$body .= '</p>';
+		if ( '' !== (string) $tracking ) {
+			$body .= '<p>' . esc_html( $this->t( 'Tracking number', 'رقم التتبع' ) ) . ': <strong>' . esc_html( $tracking ) . '</strong></p>';
+		}
+		$url = (string) $order->get_meta( self::META_TRACKING_URL );
+		if ( '' === $url ) {
+			$url = (string) $order->get_meta( self::META_COURIER_URL );
+		}
+		if ( '' !== $url ) {
+			$body .= '<p><a href="' . esc_url( $url ) . '">' . esc_html( $this->t( 'Follow the shipment', 'تابع الشيبمنت' ) ) . '</a></p>';
+		}
+		$view = (string) $order->get_view_order_url();
+		if ( '' !== $view ) {
+			$body .= '<p><a href="' . esc_url( $view ) . '">' . esc_html( $this->t( 'Your order in the shop', 'أوردرك في المتجر' ) ) . '</a></p>';
+		}
+		$body .= '</div>';
+
+		$subject = (string) apply_filters( 'sundouq_api_email_subject', $subject, $order, $number );
+		$body    = (string) apply_filters( 'sundouq_api_email_body', $body, $order, $number );
+
+		$sent = false;
+		if ( function_exists( 'WC' ) && WC()->mailer() ) {
+			$sent = (bool) WC()->mailer()->send( $email, $subject, $body, 'Content-Type: text/html; charset=UTF-8' );
+		}
+		if ( $sent ) {
+			$order->update_meta_data( self::META_NOTIFIED, (string) $number );
+			$order->save();
+			$this->note( $order, sprintf( 'Customer emailed the shipment update (%s) to %s.', $label, $email ) );
+		} else {
+			$this->note( $order, 'The customer email could not be sent. Check the WooCommerce email settings.', 'error' );
+		}
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Public tracking page
+	 * ------------------------------------------------------------------ */
+
+	/** Simple per-IP throttle for the public form. */
+	private function tracking_blocked() {
+		$ip  = isset( $_SERVER['REMOTE_ADDR'] ) ? (string) $_SERVER['REMOTE_ADDR'] : 'unknown';
+		$key = 'sundouq_track_' . md5( $ip );
+		$n   = (int) get_transient( $key );
+		if ( $n >= 20 ) {
+			return true;
+		}
+		set_transient( $key, $n + 1, 10 * MINUTE_IN_SECONDS );
+		return false;
+	}
+
+	/**
+	 * [sundouq_tracking] - the order number and the tracking code, nothing else.
+	 */
+	public function tracking_page( $atts = array() ) {
+		$order_number = '';
+		$code         = '';
+		$error        = '';
+		$panel        = '';
+
+		if ( isset( $_POST['sundouq_track'] ) ) {
+			$nonce = isset( $_POST['sundouq_track_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['sundouq_track_nonce'] ) ) : '';
+			if ( ! wp_verify_nonce( $nonce, 'sundouq_track' ) ) {
+				$error = $this->t( 'Please try again.', 'حاول تاني.' );
+			} elseif ( $this->tracking_blocked() ) {
+				$error = $this->t( 'Too many tries. Wait a few minutes and try again.', 'محاولات كتير. استنى شوية وجرب تاني.' );
+			} else {
+				$order_number = isset( $_POST['sundouq_order'] ) ? sanitize_text_field( wp_unslash( $_POST['sundouq_order'] ) ) : '';
+				$code         = isset( $_POST['sundouq_code'] ) ? sanitize_text_field( wp_unslash( $_POST['sundouq_code'] ) ) : '';
+				$panel        = $this->tracking_result( $order_number, $code, $error );
+			}
+		}
+
+		ob_start();
+		?>
+		<form class="sundouq-tracking-form" method="post">
+			<p>
+				<label for="sundouq_order"><?php echo esc_html( $this->t( 'Order number', 'رقم الأوردر' ) ); ?></label><br>
+				<input type="text" id="sundouq_order" name="sundouq_order" value="<?php echo esc_attr( $order_number ); ?>" required>
+			</p>
+			<p>
+				<label for="sundouq_code"><?php echo esc_html( $this->t( 'Tracking code', 'كود التتبع' ) ); ?></label><br>
+				<input type="text" id="sundouq_code" name="sundouq_code" value="<?php echo esc_attr( $code ); ?>" required>
+			</p>
+			<?php wp_nonce_field( 'sundouq_track', 'sundouq_track_nonce' ); ?>
+			<p><button type="submit" name="sundouq_track" value="1"><?php echo esc_html( $this->t( 'Track', 'تتبع' ) ); ?></button></p>
+		</form>
+		<?php
+		if ( '' !== $error ) {
+			echo '<p class="sundouq-tracking-error">' . esc_html( $error ) . '</p>';
+		}
+		echo $panel; // Escaped inside tracking_result().
+		return (string) ob_get_clean();
+	}
+
+	private function tracking_result( $order_number, $code, &$error ) {
+		$order_number = trim( (string) $order_number );
+		$code         = strtoupper( preg_replace( '/[[:space:]]+/', '', (string) $code ) );
+		if ( '' === $order_number || '' === $code ) {
+			$error = $this->t( 'Enter the order number and the tracking code.', 'اكتب رقم الأوردر وكود التتبع.' );
+			return '';
+		}
+
+		$order  = $this->find_order_by_reference( $order_number );
+		$stored = $order ? strtoupper( preg_replace( '/[[:space:]]+/', '', (string) $order->get_meta( self::META_TRACKING ) ) ) : '';
+		if ( ! $order || '' === $stored || ! hash_equals( $stored, $code ) ) {
+			$error = $this->t( 'No shipment matches that order number and tracking code.', 'مفيش شيبمنت مطابق لرقم الأوردر وكود التتبع.' );
+			return '';
+		}
+
+		$number = (int) $order->get_meta( self::META_STATUS );
+		$label  = $number > 0
+			? $this->status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) )
+			: $this->t( 'Received by the warehouse', 'تم الاستلام في المخزن' );
+		$when   = (int) $order->get_meta( self::META_STATUS_TIME );
+
+		$out  = '<div class="sundouq-tracking-result">';
+		$out .= '<h3>' . esc_html( $this->t( 'Shipment', 'الشيبمنت' ) ) . '</h3>';
+		$out .= '<p>' . esc_html( $this->t( 'Order number', 'رقم الأوردر' ) ) . ': <strong>' . esc_html( $order->get_order_number() ) . '</strong></p>';
+		$out .= '<p>' . esc_html( $this->t( 'Status', 'الحالة' ) ) . ': <strong>' . esc_html( $label ) . '</strong></p>';
+		if ( $when ) {
+			$out .= '<p>' . esc_html( $this->t( 'Last update', 'آخر تحديث' ) ) . ': ' . esc_html( wp_date( 'j M Y H:i', $when ) ) . '</p>';
+		}
+		$out .= '<p>' . esc_html( $this->t( 'Tracking number', 'رقم التتبع' ) ) . ': <strong>' . esc_html( (string) $order->get_meta( self::META_TRACKING ) ) . '</strong></p>';
+		$url  = (string) $order->get_meta( self::META_TRACKING_URL );
+		if ( '' === $url ) {
+			$url = (string) $order->get_meta( self::META_COURIER_URL );
+		}
+		if ( '' !== $url ) {
+			$out .= '<p><a href="' . esc_url( $url ) . '" target="_blank" rel="noopener">' . esc_html( $this->t( 'Follow the shipment', 'تابع الشيبمنت' ) ) . '</a></p>';
+		}
+		$out .= '</div>';
+		return $out;
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Shipments screen (shop managers only)
+	 * ------------------------------------------------------------------ */
+
+	private function sent_orders( $limit, $error_only ) {
+		return wc_get_orders(
+			array(
+				'limit'      => $limit,
+				'status'     => 'any',
+				'orderby'    => 'date',
+				'order'      => 'DESC',
+				'meta_query' => array(
+					array(
+						'key'     => $error_only ? self::META_ERROR : self::META_SENT,
+						'compare' => 'EXISTS',
+					),
+				),
+			)
+		);
+	}
+
+	private function admin_notice_text( $notice ) {
+		$map = array(
+			'sent'      => array( 'Order sent to Sundouq. Read the order notes for their answer.', 'الأوردر اتبعت لصندوق. شوف ملاحظات الأوردر للرد.' ),
+			'failed'    => array( 'The call failed. The reason is in the order notes and in the Last error column.', 'النداء فشل. السبب في ملاحظات الأوردر وعمود آخر خطأ.' ),
+			'cancelled' => array( 'Cancel sent to Sundouq. Read the order notes for their answer.', 'طلب الإلغاء اتبعت لصندوق. شوف ملاحظات الأوردر للرد.' ),
+			'missing'   => array( 'That order no longer exists.', 'الأوردر ده مش موجود.' ),
+		);
+		$text = isset( $map[ $notice ] ) ? $map[ $notice ] : array( 'Done.', 'تم.' );
+		return $this->t( $text[0], $text[1] );
+	}
+
+	public function render_shipments_page() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( esc_html( $this->t( 'You are not allowed to see this page.', 'مش مسموح لك تشوف الصفحة دي.' ) ) );
+		}
+		$notice = isset( $_GET['sundouq_notice'] ) ? sanitize_text_field( wp_unslash( $_GET['sundouq_notice'] ) ) : '';
+		$orders = $this->sent_orders( 200, false );
+		$errors = $this->sent_orders( 50, true );
+		?>
+		<div class="wrap">
+			<h1><?php echo esc_html( $this->t( 'Sundouq shipments', 'شيبمنتات صندوق' ) ); ?></h1>
+			<?php if ( '' !== $notice ) : ?>
+				<div class="notice <?php echo ( 'failed' === $notice || 'missing' === $notice ) ? 'notice-error' : 'notice-success'; ?> is-dismissible">
+					<p><?php echo esc_html( $this->admin_notice_text( $notice ) ); ?></p>
+				</div>
+			<?php endif; ?>
+			<p><?php echo esc_html( $this->t( 'Every order this plugin sent to Sundouq, newest first. Send and Retry post it again; Cancel cancels the shipment at Sundouq. The buttons do the same as the order screen actions.', 'كل أوردر البلجن بعته لصندوق، الأحدث الأول. Send و Retry يبعتوا تاني، و Cancel يلغي الشيبمنت عند صندوق. نفس أزرار شاشة الأوردر.' ) ); ?></p>
+			<table class="widefat striped">
+				<thead>
+					<tr>
+						<th><?php echo esc_html( $this->t( 'Order', 'الأوردر' ) ); ?></th>
+						<th><?php echo esc_html( $this->t( 'Date', 'التاريخ' ) ); ?></th>
+						<th><?php echo esc_html( $this->t( 'Shop status', 'حالة المتجر' ) ); ?></th>
+						<th><?php echo esc_html( $this->t( 'Reference', 'المرجع' ) ); ?></th>
+						<th><?php echo esc_html( $this->t( 'Sundouq status', 'حالة صندوق' ) ); ?></th>
+						<th><?php echo esc_html( $this->t( 'Tracking', 'التتبع' ) ); ?></th>
+						<th><?php echo esc_html( $this->t( 'Last error', 'آخر خطأ' ) ); ?></th>
+						<th><?php echo esc_html( $this->t( 'Actions', 'إجراءات' ) ); ?></th>
+					</tr>
+				</thead>
+				<tbody>
+				<?php if ( empty( $orders ) ) : ?>
+					<tr><td colspan="8"><?php echo esc_html( $this->t( 'Nothing has been sent to Sundouq yet.', 'مفيش حاجة اتبعتت لصندوق لسه.' ) ); ?></td></tr>
+				<?php else : ?>
+					<?php foreach ( $orders as $order ) : ?>
+						<?php
+						$sent   = (string) $order->get_meta( self::META_SENT );
+						$number = (int) $order->get_meta( self::META_STATUS );
+						$label  = $number > 0 ? $this->status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) ) : $this->t( 'Received by the warehouse', 'تم الاستلام في المخزن' );
+						$error  = (string) $order->get_meta( self::META_ERROR );
+						$track  = (string) $order->get_meta( self::META_TRACKING );
+						$created = $order->get_date_created();
+						?>
+						<tr>
+							<td><a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>">#<?php echo esc_html( $order->get_order_number() ); ?></a></td>
+							<td><?php echo esc_html( $created ? $created->date_i18n( 'j M Y H:i' ) : '' ); ?></td>
+							<td><?php echo esc_html( wc_get_order_status_name( $order->get_status() ) ); ?></td>
+							<td><?php echo esc_html( $sent ); ?></td>
+							<td><?php echo esc_html( $label ); ?></td>
+							<td><?php echo esc_html( $track ); ?></td>
+							<td><?php echo esc_html( $error ); ?></td>
+							<td>
+								<?php if ( '' === $sent ) : ?>
+									<?php $this->action_button( 'send', $order, $this->t( 'Send', 'إرسال' ), 'button button-small' ); ?>
+								<?php endif; ?>
+								<?php if ( '' !== $error ) : ?>
+									<?php $this->action_button( 'retry', $order, $this->t( 'Retry', 'إعادة' ), 'button button-small' ); ?>
+								<?php endif; ?>
+								<?php if ( '' !== $sent && '' === (string) $order->get_meta( self::META_CANCELLED ) ) : ?>
+									<?php $this->action_button( 'cancel', $order, $this->t( 'Cancel', 'إلغاء' ), 'button button-small' ); ?>
+								<?php endif; ?>
+							</td>
+						</tr>
+					<?php endforeach; ?>
+				<?php endif; ?>
+				</tbody>
+			</table>
+
+			<h2><?php echo esc_html( $this->t( 'Failures', 'الفشل' ) ); ?></h2>
+			<?php if ( empty( $errors ) ) : ?>
+				<p><?php echo esc_html( $this->t( 'No failures recorded.', 'مفيش فشل متسجل.' ) ); ?></p>
+			<?php else : ?>
+				<table class="widefat striped">
+					<thead>
+						<tr>
+							<th><?php echo esc_html( $this->t( 'Order', 'الأوردر' ) ); ?></th>
+							<th><?php echo esc_html( $this->t( 'Reason', 'السبب' ) ); ?></th>
+							<th><?php echo esc_html( $this->t( 'Actions', 'إجراءات' ) ); ?></th>
+						</tr>
+					</thead>
+					<tbody>
+					<?php foreach ( $errors as $order ) : ?>
+						<tr>
+							<td><a href="<?php echo esc_url( $order->get_edit_order_url() ); ?>">#<?php echo esc_html( $order->get_order_number() ); ?></a></td>
+							<td><?php echo esc_html( (string) $order->get_meta( self::META_ERROR ) ); ?></td>
+							<td><?php $this->action_button( 'retry', $order, $this->t( 'Retry', 'إعادة' ), 'button button-small' ); ?></td>
+						</tr>
+					<?php endforeach; ?>
+					</tbody>
+				</table>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	private function action_button( $what, $order, $label, $class ) {
+		?>
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline-block;margin:0 4px 4px 0">
+			<input type="hidden" name="action" value="sundouq_api_admin_<?php echo esc_attr( $what ); ?>">
+			<input type="hidden" name="order_id" value="<?php echo esc_attr( $order->get_id() ); ?>">
+			<?php wp_nonce_field( 'sundouq_admin_' . $what . '_' . $order->get_id() ); ?>
+			<button type="submit" class="<?php echo esc_attr( $class ); ?>"><?php echo esc_html( $label ); ?></button>
+		</form>
+		<?php
+	}
+
+	public function handle_admin_send() {
+		$this->admin_order_action( 'send' );
+	}
+
+	public function handle_admin_retry() {
+		$this->admin_order_action( 'retry' );
+	}
+
+	public function handle_admin_cancel() {
+		$this->admin_order_action( 'cancel' );
+	}
+
+	private function admin_order_action( $what ) {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( esc_html( $this->t( 'You are not allowed to do that.', 'مش مسموح لك بالعملية دي.' ) ) );
+		}
+		$order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+		check_admin_referer( 'sundouq_admin_' . $what . '_' . $order_id );
+		$order = $order_id ? wc_get_order( $order_id ) : false;
+		if ( ! $order ) {
+			wp_safe_redirect( add_query_arg( array( 'page' => 'sundouq-shipments', 'sundouq_notice' => 'missing' ), admin_url( 'admin.php' ) ) );
+			exit;
+		}
+
+		if ( 'cancel' === $what ) {
+			$result = $this->cancel_order( $order_id, 'manual' );
+			$notice = is_wp_error( $result ) ? 'failed' : 'cancelled';
+		} else {
+			if ( 'retry' === $what ) {
+				$order->delete_meta_data( self::META_ERROR );
+				$order->update_meta_data( self::META_RETRY, 0 );
+				$order->save();
+			}
+			$result = $this->send_order( $order_id, 'manual' );
+			$notice = is_wp_error( $result ) ? 'failed' : 'sent';
+		}
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'           => 'sundouq-shipments',
+					'sundouq_notice' => $notice,
+					'sundouq_order'  => $order_id,
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Failures and one automatic retry
+	 * ------------------------------------------------------------------ */
+
+	private function record_failure( $order, $status, $body ) {
+		$message = $this->api_message( $body );
+		$text    = sprintf( 'HTTP %d', (int) $status );
+		if ( '' !== $message ) {
+			$text .= ': ' . $message;
+		}
+		$order->update_meta_data( self::META_ERROR, $text );
+		$order->save();
+		$this->schedule_retry( $order );
+	}
+
+	/**
+	 * One retry only, as a single scheduled event, and never for an order
+	 * that already exists at Sundouq.
+	 */
+	private function schedule_retry( $order ) {
+		$settings = $this->settings();
+		$delay    = (int) $settings['retry_delay'];
+		if ( $delay < 1 ) {
+			return;
+		}
+		if ( '' !== (string) $order->get_meta( self::META_SENT ) ) {
+			return;
+		}
+		if ( (int) $order->get_meta( self::META_RETRY ) >= 1 ) {
+			return;
+		}
+		$args = array( (int) $order->get_id() );
+		if ( wp_next_scheduled( self::CRON_RETRY, $args ) ) {
+			return;
+		}
+		wp_schedule_single_event( time() + ( $delay * MINUTE_IN_SECONDS ), self::CRON_RETRY, $args );
+		$this->note( $order, sprintf( 'One automatic retry is scheduled in %d minutes.', $delay ) );
+	}
+
+	public function run_retry( $order_id ) {
+		$order = wc_get_order( absint( $order_id ) );
+		if ( ! $order ) {
+			return;
+		}
+		if ( '' !== (string) $order->get_meta( self::META_SENT ) ) {
+			return;
+		}
+		$count = (int) $order->get_meta( self::META_RETRY );
+		if ( $count >= 1 ) {
+			return;
+		}
+		$order->update_meta_data( self::META_RETRY, $count + 1 );
+		$order->save();
+		$this->note( $order, 'Automatic retry: sending the order again (1 of 1).' );
+		$this->send_order( $order->get_id(), 'retry' );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -1352,6 +1786,7 @@ final class Sundouq_API {
 				)
 			);
 			$this->maybe_update_woo_status( $order, $number );
+			$this->notify_customer( $order, $number, $tracking );
 		}
 
 		return true;
@@ -1530,6 +1965,14 @@ final class Sundouq_API {
 			'manage_woocommerce',
 			'sundouq-api',
 			array( $this, 'render_page' )
+		);
+		add_submenu_page(
+			'woocommerce',
+			'Sundouq shipments',
+			'Sundouq shipments',
+			'manage_woocommerce',
+			'sundouq-shipments',
+			array( $this, 'render_shipments_page' )
 		);
 	}
 
@@ -1840,6 +2283,23 @@ final class Sundouq_API {
 						</td>
 					</tr>
 				</table>
+				<h2>Customer messages and retries</h2>
+				<table class="form-table">
+					<tr>
+						<th scope="row">Shipment email</th>
+						<td>
+							<label><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[notify_customer]" value="1" <?php checked( 'yes', $settings['notify_customer'] ); ?>> Email the customer the status and the tracking number when the shipment moves</label>
+							<p class="description">One email per status step, sent through WooCommerce's mailer, so the store's own SMTP settings apply. WhatsApp is not sent by this plugin: it needs a separate provider with an approved template, so treat that as a separate project.</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="sundouq_retry_delay">Retry a failed send</label></th>
+						<td>
+							<input type="number" min="0" max="1440" id="sundouq_retry_delay" name="<?php echo esc_attr( self::OPTION ); ?>[retry_delay]" value="<?php echo esc_attr( $settings['retry_delay'] ); ?>" class="small-text"> minutes
+							<p class="description">One retry only, scheduled once after a failed send. It is never attempted for an order that already exists at Sundouq. 0 turns it off.</p>
+						</td>
+					</tr>
+				</table>
 				<?php submit_button( 'Save settings' ); ?>
 			</form>
 
@@ -1872,6 +2332,18 @@ final class Sundouq_API {
 			<p>
 				Each change writes an order note and the shipment line on the customer's order page in My Account. The order screen action
 				<em>Check status at Sundouq</em> reads the order back by hand, for a missed event.
+			</p>
+
+			<h2 style="margin-top:28px">Public tracking page</h2>
+			<p>
+				Put the shortcode <code>[sundouq_tracking]</code> on any page. The customer types the order number and the tracking code
+				and sees the status, the dates and the tracking number only - no name, no address, no products, and no login.
+				Tries are throttled per IP address.
+			</p>
+			<p>
+				Every order sent to Sundouq, with its status, its failures and send / retry / cancel buttons, is on
+				<a href="<?php echo esc_url( admin_url( 'admin.php?page=sundouq-shipments' ) ); ?>">WooCommerce &rarr; Sundouq shipments</a>.
+				That screen is for shop managers only.
 			</p>
 
 			<h2 style="margin-top:28px">How sending works</h2>

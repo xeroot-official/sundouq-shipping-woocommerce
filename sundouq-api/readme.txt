@@ -4,7 +4,7 @@ Requires at least: 6.0
 Requires PHP: 7.4
 Tested up to: 6.7
 Requires Plugins: woocommerce
-Stable tag: 1.2.2
+Stable tag: 1.3.0
 License: GPLv2 or later
 
 Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order.
@@ -111,7 +111,31 @@ If a link is missed, the order screen action "Check status at Sundouq" reads the
 
 Their API sometimes answers with an error after it has already acted: a cancel that returned HTTP 500 with "Failed to update order." had in fact cancelled the order. So after any non-2xx the plugin reads the order back and believes that, not the status code. When the read-back confirms the action, the note says so and nothing is retried.
 
+== Customer messages ==
+
+With "Shipment email" on, every status change sends the customer one email with the new status, its date and the tracking number. It goes through WooCommerce's mailer, so the store's own SMTP settings apply, and the order remembers which step was already emailed so a step is never sent twice. The text follows the site language: Arabic on an Arabic site, English otherwise. Both the subject and the body pass through filters (`sundouq_api_email_subject`, `sundouq_api_email_body`) if you need your own wording.
+
+WhatsApp is not sent by this plugin. It needs a separate provider with an approved message template, so treat it as a separate project.
+
+== Public tracking page ==
+
+Put the shortcode `[sundouq_tracking]` on any page. The customer types the order number and the tracking code and sees the status, the last update date and the tracking number. No name, no address, no products, and no login. Attempts are throttled per IP address (20 in ten minutes).
+
+== Shipments screen ==
+
+WooCommerce -> Sundouq shipments lists every order sent to Sundouq with the shop status, the reference, the status Sundouq last reported, the tracking number and the last error, plus a Failures list with the reason for each failure. Shop managers only; no customer can reach it. The Send, Retry and Cancel buttons do the same as the order screen actions.
+
+== One automatic retry ==
+
+When a send fails, the plugin records the reason and schedules a single retry after the number of minutes set in the settings (15 by default, 0 turns it off). One retry only, never a loop, and never for an order that already exists at Sundouq: an order the read-back found is marked sent and the scheduled retry does nothing.
+
 == Changelog ==
+
+= 1.3.0 =
+* Customer email with the status and the tracking number on every status change, through WooCommerce's mailer.
+* Public tracking page: shortcode [sundouq_tracking], order number plus tracking code, status and dates only, throttled per IP.
+* WooCommerce -> Sundouq shipments screen: every order sent, its status, failures with their reason, and Send / Retry / Cancel buttons. Shop managers only.
+* One automatic retry after a failed send, scheduled as a single event, capped at one, never for an order that already exists at Sundouq.
 
 = 1.2.2 =
 * Same code as 1.2.1, published as it is: the plugin header now carries the public repository as Plugin URI and Xeroot as the author.
