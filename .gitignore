@@ -1,0 +1,22 @@
+# Credentials and local configuration never belong in this repository
+wp-config.php
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+auth.json
+secrets.*
+
+# Build output
+sundouq-api-*.zip
+*.zip
+*.log
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+node_modules/
