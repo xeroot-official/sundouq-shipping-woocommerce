@@ -4,7 +4,7 @@ Requires at least: 6.0
 Requires PHP: 7.4
 Tested up to: 6.7
 Requires Plugins: woocommerce
-Stable tag: 1.2.1
+Stable tag: 1.2.2
 License: GPLv2 or later
 
 Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order.
@@ -112,6 +112,9 @@ If a link is missed, the order screen action "Check status at Sundouq" reads the
 Their API sometimes answers with an error after it has already acted: a cancel that returned HTTP 500 with "Failed to update order." had in fact cancelled the order. So after any non-2xx the plugin reads the order back and believes that, not the status code. When the read-back confirms the action, the note says so and nothing is retried.
 
 == Changelog ==
+
+= 1.2.2 =
+* Same code as 1.2.1, published as it is: the plugin header now carries the public repository as Plugin URI and Xeroot as the author.
 
 = 1.2.1 =
 * Case-insensitive parsing of Sundouq's answers. The Order endpoints answer PascalCase ("Data", "IsSuccess") while /api/Auth answers camelCase, so the read-back and "Check status at Sundouq" were reading nothing from a read.

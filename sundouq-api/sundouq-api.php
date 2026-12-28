@@ -3,7 +3,7 @@
  * Plugin Name:       Sundouq Shipping (API v2)
  * Plugin URI:        https://github.com/xeroot-official/sundouq-shipping-woocommerce
  * Description:       Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order. Replaces the legacy sundouq-integration plugin.
- * Version:           1.2.1
+ * Version:           1.2.2
  * Author:            Xeroot
  * Author URI:        https://xeroot.net
  * Text Domain:       sundouq-api
@@ -20,7 +20,7 @@ if ( ! class_exists( 'Sundouq_API' ) ) :
 
 final class Sundouq_API {
 
-	const VERSION       = '1.2.1';
+	const VERSION       = '1.2.2';
 	const OPTION        = 'sundouq_api_settings';
 	const CITIES_OPTION = 'sundouq_api_cities';
 	const TOKEN_INFO    = 'sundouq_api_token_info';
