@@ -4,7 +4,7 @@ Requires at least: 6.0
 Requires PHP: 7.4
 Tested up to: 6.7
 Requires Plugins: woocommerce
-Stable tag: 1.3.3
+Stable tag: 1.3.4
 License: GPLv2 or later
 
 Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order.
@@ -130,6 +130,10 @@ WooCommerce -> Sundouq shipments lists every order sent to Sundouq with the shop
 When a send fails, the plugin records the reason and schedules a single retry after the number of minutes set in the settings (15 by default, 0 turns it off). One retry only, never a loop, and never for an order that already exists at Sundouq: an order the read-back found is marked sent and the scheduled retry does nothing.
 
 == Changelog ==
+
+= 1.3.4 =
+* The status email is written in the order's own language, with plain customer wording for each step ("On its way" / "في الطريق", not an internal name).
+* The status email carries the status and the tracking number only: no page links at all, so a guest never lands on a page that asks them to sign in.
 
 = 1.3.3 =
 * No public tracking page: the shortcode, the page and its throttle are gone. The customer sees the shipment on their own order in My Account and in the status email only.

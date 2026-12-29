@@ -3,7 +3,7 @@
  * Plugin Name:       Sundouq Shipping (API v2)
  * Plugin URI:        https://github.com/xeroot-official/sundouq-shipping-woocommerce
  * Description:       Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order. Replaces the legacy sundouq-integration plugin.
- * Version:           1.3.3
+ * Version:           1.3.4
  * Author:            Xeroot
  * Author URI:        https://xeroot.net
  * Text Domain:       sundouq-api
@@ -20,7 +20,7 @@ if ( ! class_exists( 'Sundouq_API' ) ) :
 
 final class Sundouq_API {
 
-	const VERSION       = '1.3.3';
+	const VERSION       = '1.3.4';
 	const OPTION        = 'sundouq_api_settings';
 	const CITIES_OPTION = 'sundouq_api_cities';
 	const TOKEN_INFO    = 'sundouq_api_token_info';
@@ -947,6 +947,23 @@ final class Sundouq_API {
 		return ( 0 === strpos( (string) get_locale(), 'ar' ) ) ? $ar : $en;
 	}
 
+	/** Status wording the customer reads, in their own language. */
+	private function customer_status_label( $number, $name = '' ) {
+		$map = array(
+			1 => array( 'Being prepared', 'قيد التجهيز' ),
+			2 => array( 'Prepared', 'جاهز للشحن' ),
+			3 => array( 'On its way', 'في الطريق' ),
+			4 => array( 'Delivered', 'تم التسليم' ),
+			6 => array( 'Cancelled', 'ملغي' ),
+			8 => array( 'Returned to warehouse', 'رجع للمخزن' ),
+		);
+		$n = (int) $number;
+		if ( isset( $map[ $n ] ) ) {
+			return $this->t( $map[ $n ][0], $map[ $n ][1] );
+		}
+		return '' !== (string) $name ? (string) $name : $this->t( 'Unknown', 'غير معروف' );
+	}
+
 	/**
 	 * Email the customer the new step and the tracking number, once per step.
 	 */
@@ -963,7 +980,13 @@ final class Sundouq_API {
 			return;
 		}
 
-		$label   = $this->status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) );
+		$switched = false;
+		$lang     = (string) $order->get_meta( 'wpml_language' );
+		if ( '' !== $lang && function_exists( 'switch_to_locale' ) ) {
+			$switched = switch_to_locale( 0 === strpos( $lang, 'ar' ) ? 'ar' : 'en_US' );
+		}
+
+		$label   = $this->customer_status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) );
 		$subject = sprintf(
 			$this->t( 'Your order %1$s: %2$s', 'أوردرك %1$s: %2$s' ),
 			$order->get_order_number(),
@@ -982,21 +1005,14 @@ final class Sundouq_API {
 		if ( '' !== (string) $tracking ) {
 			$body .= '<p>' . esc_html( $this->t( 'Tracking number', 'رقم التتبع' ) ) . ': <strong>' . esc_html( $tracking ) . '</strong></p>';
 		}
-		$url = (string) $order->get_meta( self::META_TRACKING_URL );
-		if ( '' === $url ) {
-			$url = (string) $order->get_meta( self::META_COURIER_URL );
-		}
-		if ( '' !== $url ) {
-			$body .= '<p><a href="' . esc_url( $url ) . '">' . esc_html( $this->t( 'Follow the shipment', 'تابع الشحنة' ) ) . '</a></p>';
-		}
-		$view = (string) $order->get_view_order_url();
-		if ( '' !== $view ) {
-			$body .= '<p><a href="' . esc_url( $view ) . '">' . esc_html( $this->t( 'Your order in the shop', 'أوردرك في المتجر' ) ) . '</a></p>';
-		}
 		$body .= '</div>';
 
 		$subject = (string) apply_filters( 'sundouq_api_email_subject', $subject, $order, $number );
 		$body    = (string) apply_filters( 'sundouq_api_email_body', $body, $order, $number );
+
+		if ( $switched ) {
+			restore_previous_locale();
+		}
 
 		$sent = false;
 		if ( function_exists( 'WC' ) && WC()->mailer() ) {
