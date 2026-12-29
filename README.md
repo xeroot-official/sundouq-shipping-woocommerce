@@ -8,9 +8,8 @@ It replaces the old `sundouq-integration` plugin, which posts to an endpoint Sun
 - Signs in with the store's username and password, keeps the bearer token, and renews it by itself.
 - Writes the HTTP status and the full answer of every call to the order notes, with the token, password and API key removed.
 - Cancels the shipment at Sundouq when the order is cancelled or refunded.
-- Receives status updates and the tracking number by webhook, and shows the shipment line to the customer in **My Account → Orders**.
+- Receives status updates and the tracking number by webhook, and shows a shipment card to the customer on their order in **My Account → Orders**, styled with the theme's own font and colours.
 - Emails the customer the status and the tracking number as the shipment moves.
-- A public tracking page (`[sundouq_tracking]`): order number plus tracking code, no login, status and dates only.
 - A **WooCommerce → Sundouq shipments** screen listing every order sent, its status, its failures and Send / Retry / Cancel buttons.
 - One automatic retry after a failed send, scheduled once and never repeated.
 - Dry-run mode: write the exact payload to the order note and send nothing.
@@ -157,15 +156,9 @@ With **Shipment email** on (the default), every status change sends the customer
 
 WhatsApp is not sent by this plugin. It needs a separate provider with an approved message template, so treat that as a separate project.
 
-## Public tracking page
+## Who sees the shipment
 
-Put the shortcode `[sundouq_tracking]` on any page:
-
-```
-[sundouq_tracking]
-```
-
-The customer types the order number and the tracking code and sees the status, the last update date and the tracking number. No name, no address, no products, and no login. Attempts are throttled per IP address (20 in ten minutes), and a wrong pair gets the same generic answer as an unknown order.
+Only the customer who owns the order. The status and the tracking number appear on that order's page in **My Account → Orders**, in a card under the order details, and in the status email. There is no public tracking page and no shortcode, so nobody else can look a shipment up.
 
 ## Shipments screen
 
@@ -252,6 +245,13 @@ define( 'SUNDOUQ_API_BASE_URL', 'https://fulfillmentapi.sundouq.group' );
 A value defined there wins over the one saved on the settings page.
 
 ## Changelog
+
+**1.3.3**
+- No public tracking page: the shortcode, the page and its throttle are gone. The customer sees the shipment on their own order in My Account and in the status email only.
+- The shipment block on the order page is now a card that follows the site: the theme's font, text and heading colours and primary colour, a light bordered card, the status as a pill, and one column on a phone.
+
+**1.3.2**
+- Wording: the shipment section says "الشحن" and the shipments screen is called "شحنات صندوق".
 
 **1.3.1**
 - The shipments screen and the tracking page no longer guess a status when Sundouq has not reported one. They show "No status event yet", or "Cancelled at Sundouq" when the cancel is on record.
