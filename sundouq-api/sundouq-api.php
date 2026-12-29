@@ -3,7 +3,7 @@
  * Plugin Name:       Sundouq Shipping (API v2)
  * Plugin URI:        https://github.com/xeroot-official/sundouq-shipping-woocommerce
  * Description:       Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order. Replaces the legacy sundouq-integration plugin.
- * Version:           1.3.0
+ * Version:           1.3.1
  * Author:            Xeroot
  * Author URI:        https://xeroot.net
  * Text Domain:       sundouq-api
@@ -20,7 +20,7 @@ if ( ! class_exists( 'Sundouq_API' ) ) :
 
 final class Sundouq_API {
 
-	const VERSION       = '1.3.0';
+	const VERSION       = '1.3.1';
 	const OPTION        = 'sundouq_api_settings';
 	const CITIES_OPTION = 'sundouq_api_cities';
 	const TOKEN_INFO    = 'sundouq_api_token_info';
@@ -1087,10 +1087,7 @@ final class Sundouq_API {
 			return '';
 		}
 
-		$number = (int) $order->get_meta( self::META_STATUS );
-		$label  = $number > 0
-			? $this->status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) )
-			: $this->t( 'Received by the warehouse', 'تم الاستلام في المخزن' );
+		$label  = $this->shipment_label( $order );
 		$when   = (int) $order->get_meta( self::META_STATUS_TIME );
 
 		$out  = '<div class="sundouq-tracking-result">';
@@ -1181,7 +1178,7 @@ final class Sundouq_API {
 						<?php
 						$sent   = (string) $order->get_meta( self::META_SENT );
 						$number = (int) $order->get_meta( self::META_STATUS );
-						$label  = $number > 0 ? $this->status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) ) : $this->t( 'Received by the warehouse', 'تم الاستلام في المخزن' );
+						$label  = $this->shipment_label( $order );
 						$error  = (string) $order->get_meta( self::META_ERROR );
 						$track  = (string) $order->get_meta( self::META_TRACKING );
 						$created = $order->get_date_created();
@@ -1717,6 +1714,21 @@ final class Sundouq_API {
 		}
 
 		return array();
+	}
+
+	/**
+	 * What to show for an order: the last status Sundouq reported, or the
+	 * truth we do know when no event has arrived yet.
+	 */
+	private function shipment_label( $order ) {
+		$number = (int) $order->get_meta( self::META_STATUS );
+		if ( $number > 0 ) {
+			return $this->status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) );
+		}
+		if ( '' !== (string) $order->get_meta( self::META_CANCELLED ) ) {
+			return $this->t( 'Cancelled at Sundouq', 'ملغي عند صندوق' );
+		}
+		return $this->t( 'No status event yet', 'لسه مفيش تحديث حالة' );
 	}
 
 	private function status_label( $number, $name = '' ) {
