@@ -253,6 +253,9 @@ A value defined there wins over the one saved on the settings page.
 
 ## Changelog
 
+**1.3.1**
+- The shipments screen and the tracking page no longer guess a status when Sundouq has not reported one. They show "No status event yet", or "Cancelled at Sundouq" when the cancel is on record.
+
 **1.3.0**
 - Customer email with the status and the tracking number on every status change, through WooCommerce's mailer.
 - Public tracking page: shortcode `[sundouq_tracking]`, order number plus tracking code, status and dates only, throttled per IP.
