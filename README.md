@@ -246,6 +246,10 @@ A value defined there wins over the one saved on the settings page.
 
 ## Changelog
 
+**1.3.4**
+- The status email is written in the order's own language, with plain customer wording for each step (Being prepared / Prepared / On its way / Delivered / Cancelled / Returned to warehouse, and the Arabic equivalents).
+- The email carries the status, the tracking number and the time of the update, and nothing else: no page links at all, so a guest never lands on a page that asks them to sign in.
+
 **1.3.3**
 - No public tracking page: the shortcode, the page and its throttle are gone. The customer sees the shipment on their own order in My Account and in the status email only.
 - The shipment block on the order page is now a card that follows the site: the theme's font, text and heading colours and primary colour, a light bordered card, the status as a pill, and one column on a phone.
