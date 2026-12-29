@@ -3,7 +3,7 @@
  * Plugin Name:       Sundouq Shipping (API v2)
  * Plugin URI:        https://github.com/xeroot-official/sundouq-shipping-woocommerce
  * Description:       Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order. Replaces the legacy sundouq-integration plugin.
- * Version:           1.3.1
+ * Version:           1.3.3
  * Author:            Xeroot
  * Author URI:        https://xeroot.net
  * Text Domain:       sundouq-api
@@ -20,7 +20,7 @@ if ( ! class_exists( 'Sundouq_API' ) ) :
 
 final class Sundouq_API {
 
-	const VERSION       = '1.3.1';
+	const VERSION       = '1.3.3';
 	const OPTION        = 'sundouq_api_settings';
 	const CITIES_OPTION = 'sundouq_api_cities';
 	const TOKEN_INFO    = 'sundouq_api_token_info';
@@ -74,7 +74,6 @@ final class Sundouq_API {
 		add_action( 'admin_post_sundouq_api_admin_send', array( $this, 'handle_admin_send' ) );
 		add_action( 'admin_post_sundouq_api_admin_retry', array( $this, 'handle_admin_retry' ) );
 		add_action( 'admin_post_sundouq_api_admin_cancel', array( $this, 'handle_admin_cancel' ) );
-		add_shortcode( 'sundouq_tracking', array( $this, 'tracking_page' ) );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -988,7 +987,7 @@ final class Sundouq_API {
 			$url = (string) $order->get_meta( self::META_COURIER_URL );
 		}
 		if ( '' !== $url ) {
-			$body .= '<p><a href="' . esc_url( $url ) . '">' . esc_html( $this->t( 'Follow the shipment', 'تابع الشيبمنت' ) ) . '</a></p>';
+			$body .= '<p><a href="' . esc_url( $url ) . '">' . esc_html( $this->t( 'Follow the shipment', 'تابع الشحنة' ) ) . '</a></p>';
 		}
 		$view = (string) $order->get_view_order_url();
 		if ( '' !== $view ) {
@@ -1010,103 +1009,6 @@ final class Sundouq_API {
 		} else {
 			$this->note( $order, 'The customer email could not be sent. Check the WooCommerce email settings.', 'error' );
 		}
-	}
-
-	/* ---------------------------------------------------------------------
-	 * Public tracking page
-	 * ------------------------------------------------------------------ */
-
-	/** Simple per-IP throttle for the public form. */
-	private function tracking_blocked() {
-		$ip  = isset( $_SERVER['REMOTE_ADDR'] ) ? (string) $_SERVER['REMOTE_ADDR'] : 'unknown';
-		$key = 'sundouq_track_' . md5( $ip );
-		$n   = (int) get_transient( $key );
-		if ( $n >= 20 ) {
-			return true;
-		}
-		set_transient( $key, $n + 1, 10 * MINUTE_IN_SECONDS );
-		return false;
-	}
-
-	/**
-	 * [sundouq_tracking] - the order number and the tracking code, nothing else.
-	 */
-	public function tracking_page( $atts = array() ) {
-		$order_number = '';
-		$code         = '';
-		$error        = '';
-		$panel        = '';
-
-		if ( isset( $_POST['sundouq_track'] ) ) {
-			$nonce = isset( $_POST['sundouq_track_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['sundouq_track_nonce'] ) ) : '';
-			if ( ! wp_verify_nonce( $nonce, 'sundouq_track' ) ) {
-				$error = $this->t( 'Please try again.', 'حاول تاني.' );
-			} elseif ( $this->tracking_blocked() ) {
-				$error = $this->t( 'Too many tries. Wait a few minutes and try again.', 'محاولات كتير. استنى شوية وجرب تاني.' );
-			} else {
-				$order_number = isset( $_POST['sundouq_order'] ) ? sanitize_text_field( wp_unslash( $_POST['sundouq_order'] ) ) : '';
-				$code         = isset( $_POST['sundouq_code'] ) ? sanitize_text_field( wp_unslash( $_POST['sundouq_code'] ) ) : '';
-				$panel        = $this->tracking_result( $order_number, $code, $error );
-			}
-		}
-
-		ob_start();
-		?>
-		<form class="sundouq-tracking-form" method="post">
-			<p>
-				<label for="sundouq_order"><?php echo esc_html( $this->t( 'Order number', 'رقم الأوردر' ) ); ?></label><br>
-				<input type="text" id="sundouq_order" name="sundouq_order" value="<?php echo esc_attr( $order_number ); ?>" required>
-			</p>
-			<p>
-				<label for="sundouq_code"><?php echo esc_html( $this->t( 'Tracking code', 'كود التتبع' ) ); ?></label><br>
-				<input type="text" id="sundouq_code" name="sundouq_code" value="<?php echo esc_attr( $code ); ?>" required>
-			</p>
-			<?php wp_nonce_field( 'sundouq_track', 'sundouq_track_nonce' ); ?>
-			<p><button type="submit" name="sundouq_track" value="1"><?php echo esc_html( $this->t( 'Track', 'تتبع' ) ); ?></button></p>
-		</form>
-		<?php
-		if ( '' !== $error ) {
-			echo '<p class="sundouq-tracking-error">' . esc_html( $error ) . '</p>';
-		}
-		echo $panel; // Escaped inside tracking_result().
-		return (string) ob_get_clean();
-	}
-
-	private function tracking_result( $order_number, $code, &$error ) {
-		$order_number = trim( (string) $order_number );
-		$code         = strtoupper( preg_replace( '/[[:space:]]+/', '', (string) $code ) );
-		if ( '' === $order_number || '' === $code ) {
-			$error = $this->t( 'Enter the order number and the tracking code.', 'اكتب رقم الأوردر وكود التتبع.' );
-			return '';
-		}
-
-		$order  = $this->find_order_by_reference( $order_number );
-		$stored = $order ? strtoupper( preg_replace( '/[[:space:]]+/', '', (string) $order->get_meta( self::META_TRACKING ) ) ) : '';
-		if ( ! $order || '' === $stored || ! hash_equals( $stored, $code ) ) {
-			$error = $this->t( 'No shipment matches that order number and tracking code.', 'مفيش شيبمنت مطابق لرقم الأوردر وكود التتبع.' );
-			return '';
-		}
-
-		$label  = $this->shipment_label( $order );
-		$when   = (int) $order->get_meta( self::META_STATUS_TIME );
-
-		$out  = '<div class="sundouq-tracking-result">';
-		$out .= '<h3>' . esc_html( $this->t( 'Shipment', 'الشيبمنت' ) ) . '</h3>';
-		$out .= '<p>' . esc_html( $this->t( 'Order number', 'رقم الأوردر' ) ) . ': <strong>' . esc_html( $order->get_order_number() ) . '</strong></p>';
-		$out .= '<p>' . esc_html( $this->t( 'Status', 'الحالة' ) ) . ': <strong>' . esc_html( $label ) . '</strong></p>';
-		if ( $when ) {
-			$out .= '<p>' . esc_html( $this->t( 'Last update', 'آخر تحديث' ) ) . ': ' . esc_html( wp_date( 'j M Y H:i', $when ) ) . '</p>';
-		}
-		$out .= '<p>' . esc_html( $this->t( 'Tracking number', 'رقم التتبع' ) ) . ': <strong>' . esc_html( (string) $order->get_meta( self::META_TRACKING ) ) . '</strong></p>';
-		$url  = (string) $order->get_meta( self::META_TRACKING_URL );
-		if ( '' === $url ) {
-			$url = (string) $order->get_meta( self::META_COURIER_URL );
-		}
-		if ( '' !== $url ) {
-			$out .= '<p><a href="' . esc_url( $url ) . '" target="_blank" rel="noopener">' . esc_html( $this->t( 'Follow the shipment', 'تابع الشيبمنت' ) ) . '</a></p>';
-		}
-		$out .= '</div>';
-		return $out;
 	}
 
 	/* ---------------------------------------------------------------------
@@ -1150,13 +1052,13 @@ final class Sundouq_API {
 		$errors = $this->sent_orders( 50, true );
 		?>
 		<div class="wrap">
-			<h1><?php echo esc_html( $this->t( 'Sundouq shipments', 'شيبمنتات صندوق' ) ); ?></h1>
+			<h1><?php echo esc_html( $this->t( 'Sundouq shipments', 'شحنات صندوق' ) ); ?></h1>
 			<?php if ( '' !== $notice ) : ?>
 				<div class="notice <?php echo ( 'failed' === $notice || 'missing' === $notice ) ? 'notice-error' : 'notice-success'; ?> is-dismissible">
 					<p><?php echo esc_html( $this->admin_notice_text( $notice ) ); ?></p>
 				</div>
 			<?php endif; ?>
-			<p><?php echo esc_html( $this->t( 'Every order this plugin sent to Sundouq, newest first. Send and Retry post it again; Cancel cancels the shipment at Sundouq. The buttons do the same as the order screen actions.', 'كل أوردر البلجن بعته لصندوق، الأحدث الأول. Send و Retry يبعتوا تاني، و Cancel يلغي الشيبمنت عند صندوق. نفس أزرار شاشة الأوردر.' ) ); ?></p>
+			<p><?php echo esc_html( $this->t( 'Every order this plugin sent to Sundouq, newest first. Send and Retry post it again; Cancel cancels the shipment at Sundouq. The buttons do the same as the order screen actions.', 'كل أوردر البلجن بعته لصندوق، الأحدث الأول. Send و Retry يبعتوا تاني، و Cancel يلغي الشحنة عند صندوق. نفس أزرار شاشة الأوردر.' ) ); ?></p>
 			<table class="widefat striped">
 				<thead>
 					<tr>
@@ -1854,30 +1756,72 @@ final class Sundouq_API {
 			return;
 		}
 
-		echo '<section class="sundouq-tracking"><h2 class="woocommerce-order-details__title">Shipment</h2><p>';
-		if ( $number > 0 ) {
-			echo 'Status: <strong>' . esc_html( $this->status_label( $number, (string) $order->get_meta( self::META_STATUS_NAME ) ) ) . '</strong>';
-			$when = (int) $order->get_meta( self::META_STATUS_TIME );
-			if ( $when ) {
-				echo ' <span class="sundouq-tracking__date">(' . esc_html( wp_date( 'j M Y H:i', $when ) ) . ')</span>';
-			}
+		$this->print_shipment_styles();
+
+		$label = $this->shipment_label( $order );
+		$when  = (int) $order->get_meta( self::META_STATUS_TIME );
+		$link  = '' !== $url ? $url : $courier;
+
+		echo '<section class="sundouq-shipment-card">';
+		echo '<h2 class="sundouq-shipment-card__title">' . esc_html( $this->t( 'Shipment', 'الشحن' ) ) . '</h2>';
+		echo '<div class="sundouq-shipment-card__rows">';
+
+		echo '<div class="sundouq-shipment-card__row">';
+		echo '<span class="sundouq-shipment-card__label">' . esc_html( $this->t( 'Status', 'الحالة' ) ) . '</span>';
+		echo '<span class="sundouq-shipment-card__value">';
+		echo '<span class="sundouq-shipment-card__pill' . ( $number > 0 ? '' : ' sundouq-shipment-card__pill--waiting' ) . '">' . esc_html( $label ) . '</span>';
+		if ( $when ) {
+			echo ' <span class="sundouq-shipment-card__date">' . esc_html( wp_date( 'j M Y H:i', $when ) ) . '</span>';
 		}
+		echo '</span></div>';
+
 		if ( '' !== $tracking ) {
-			if ( $number > 0 ) {
-				echo '<br>';
-			}
-			echo 'Tracking number: ';
-			$link = '' !== $url ? $url : $courier;
+			echo '<div class="sundouq-shipment-card__row">';
+			echo '<span class="sundouq-shipment-card__label">' . esc_html( $this->t( 'Tracking number', 'رقم التتبع' ) ) . '</span>';
+			echo '<span class="sundouq-shipment-card__value sundouq-shipment-card__value--code">';
 			if ( '' !== $link ) {
 				echo '<a href="' . esc_url( $link ) . '" target="_blank" rel="noopener">' . esc_html( $tracking ) . '</a>';
 			} else {
 				echo esc_html( $tracking );
 			}
+			echo '</span></div>';
 		}
+
 		if ( '' !== $waybill ) {
-			echo '<br><a href="' . esc_url( $waybill ) . '" target="_blank" rel="noopener">Shipping label</a>';
+			echo '<div class="sundouq-shipment-card__row">';
+			echo '<span class="sundouq-shipment-card__label">' . esc_html( $this->t( 'Shipping label', 'بوليصة الشحن' ) ) . '</span>';
+			echo '<span class="sundouq-shipment-card__value"><a href="' . esc_url( $waybill ) . '" target="_blank" rel="noopener">' . esc_html( $this->t( 'Open', 'افتح' ) ) . '</a></span>';
+			echo '</div>';
 		}
-		echo '</p></section>';
+
+		echo '</div></section>';
+	}
+
+	/** Print the card styles once per page. */
+	private function print_shipment_styles() {
+		static $done = false;
+		if ( $done ) {
+			return;
+		}
+		$done = true;
+		?>
+		<style>
+		.sundouq-shipment-card{margin:24px 0;padding:20px 22px;background:#faf7f2;border:1px solid #efe6d8;border-radius:8px;font-family:inherit;color:var(--wd-text-color,#4f4f4f);text-align:start}
+		.sundouq-shipment-card__title{margin:0 0 14px;font-size:18px;line-height:1.4;font-weight:600;color:var(--wd-title-color,#121c29)}
+		.sundouq-shipment-card__rows{display:flex;flex-direction:column}
+		.sundouq-shipment-card__row{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;justify-content:space-between;padding:10px 0;border-top:1px solid #efe6d8}
+		.sundouq-shipment-card__row:first-child{border-top:0;padding-top:0}
+		.sundouq-shipment-card__label{font-size:13px;color:#8a8a8a}
+		.sundouq-shipment-card__value{font-size:15px;font-weight:600;color:var(--wd-title-color,#121c29);word-break:break-word}
+		.sundouq-shipment-card__value--code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.3px}
+		.sundouq-shipment-card__pill{display:inline-block;padding:3px 10px;border-radius:999px;background:var(--wd-primary-color,#c89443);color:#fff;font-size:13px;font-weight:600;line-height:1.6}
+		.sundouq-shipment-card__pill--waiting{background:#e8e2d8;color:#6b6257}
+		.sundouq-shipment-card__date{font-weight:400;color:#8a8a8a;font-size:13px}
+		.sundouq-shipment-card a{color:var(--wd-primary-color,#c89443);text-decoration:none}
+		.sundouq-shipment-card a:hover{text-decoration:underline}
+		@media (max-width:600px){.sundouq-shipment-card{padding:16px;margin:18px 0}.sundouq-shipment-card__row{flex-direction:column;align-items:flex-start;gap:4px}.sundouq-shipment-card__value{font-size:14px}}
+		</style>
+		<?php
 	}
 
 	/* ---------------------------------------------------------------------
@@ -2346,11 +2290,11 @@ final class Sundouq_API {
 				<em>Check status at Sundouq</em> reads the order back by hand, for a missed event.
 			</p>
 
-			<h2 style="margin-top:28px">Public tracking page</h2>
+			<h2 style="margin-top:28px">Where the customer sees the shipment</h2>
 			<p>
-				Put the shortcode <code>[sundouq_tracking]</code> on any page. The customer types the order number and the tracking code
-				and sees the status, the dates and the tracking number only - no name, no address, no products, and no login.
-				Tries are throttled per IP address.
+				The status and the tracking number appear on the customer's own order page in <strong>My Account &rarr; Orders</strong>,
+				in a shipment card under the order details, and in the status email. There is no public tracking page and no shortcode:
+				the shipment is only ever shown to the customer who owns the order.
 			</p>
 			<p>
 				Every order sent to Sundouq, with its status, its failures and send / retry / cancel buttons, is on

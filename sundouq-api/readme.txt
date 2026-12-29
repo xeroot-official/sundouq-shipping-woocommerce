@@ -4,7 +4,7 @@ Requires at least: 6.0
 Requires PHP: 7.4
 Tested up to: 6.7
 Requires Plugins: woocommerce
-Stable tag: 1.3.1
+Stable tag: 1.3.3
 License: GPLv2 or later
 
 Sends WooCommerce orders to Sundouq's current fulfilment API with bearer-token authentication, and records every request and response on the order.
@@ -103,7 +103,7 @@ In Sundouq's API key page add one link per event, all pointing at that address: 
 Each event is stored on the order and shows up in two places:
 
 * an order note when the status changes;
-* a "Shipment" line on the order page the customer sees in My Account, with the status, the tracking number linked to the carrier page, and the shipping label when there is one.
+* a "Shipment" card on the order page the customer sees in My Account, under the order details, with the status, its date, the tracking number linked to the carrier page, and the shipping label when there is one. The card follows the theme: same font, colours, corner radius and spacing as the rest of the site, and it stacks into one column on a phone.
 
 Status numbers are 1 being prepared, 2 prepared, 3 on its way, 4 delivered, 6 cancelled, 8 returned. With "Change the WooCommerce status" on, delivering and delivered move the order to the statuses set on the settings page (delivered defaults to completed, cancelled always follows Sundouq).
 
@@ -117,9 +117,9 @@ With "Shipment email" on, every status change sends the customer one email with 
 
 WhatsApp is not sent by this plugin. It needs a separate provider with an approved message template, so treat it as a separate project.
 
-== Public tracking page ==
+== Who sees the shipment ==
 
-Put the shortcode `[sundouq_tracking]` on any page. The customer types the order number and the tracking code and sees the status, the last update date and the tracking number. No name, no address, no products, and no login. Attempts are throttled per IP address (20 in ten minutes).
+Only the customer who owns the order. The status and the tracking number appear on that order's page in My Account and in the status email; there is no public tracking page and no shortcode, so no one else can look a shipment up.
 
 == Shipments screen ==
 
@@ -130,6 +130,14 @@ WooCommerce -> Sundouq shipments lists every order sent to Sundouq with the shop
 When a send fails, the plugin records the reason and schedules a single retry after the number of minutes set in the settings (15 by default, 0 turns it off). One retry only, never a loop, and never for an order that already exists at Sundouq: an order the read-back found is marked sent and the scheduled retry does nothing.
 
 == Changelog ==
+
+= 1.3.3 =
+* No public tracking page: the shortcode, the page and its throttle are gone. The customer sees the shipment on their own order in My Account and in the status email only.
+* The shipment block on the order page is now a card that follows the site: the theme's font, text and heading colours and primary colour, an 8px card with a light border, the status as a pill, and one column on a phone.
+* The card shows "No status event yet" or "Cancelled at Sundouq" instead of a made-up status when Sundouq has not reported one.
+
+= 1.3.2 =
+* Wording: the tracking page says "تتبع الشحن" and the shipment line says "الشحن" instead of "الشيبمنت", and the shipments screen is called "شحنات صندوق".
 
 = 1.3.1 =
 * The shipments screen and the tracking page no longer guess a status when Sundouq has not reported one. They show "No status event yet", or "Cancelled at Sundouq" when the cancel is on record.
